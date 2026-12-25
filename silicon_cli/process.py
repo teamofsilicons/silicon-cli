@@ -34,6 +34,7 @@ MAX_RAPID = 5
 RAPID_WINDOW = 60
 WATCHDOG_PUBLICATION_TIMEOUT = 15.0
 LIFECYCLE_LOCK_TIMEOUT = 30.0
+GLASS_AGENT_HEALTH_INTERVAL = 15.0
 CONTAINER_INTERFACE_ACTIVATOR = Path(
     "/usr/local/libexec/silicon-activate-interface-cli.py"
 )
@@ -628,6 +629,22 @@ def watchdog_loop(name: str, path: str, pid_file: str) -> None:
                 child = None
                 pid_path.unlink(missing_ok=True)
                 return
+            next_agent_check = (
+                time.monotonic() + GLASS_AGENT_HEALTH_INTERVAL
+            )
+            while child.poll() is None:
+                now = time.monotonic()
+                if now >= next_agent_check:
+                    _ensure_glass_agent_running(path, lf)
+                    next_agent_check = (
+                        now + GLASS_AGENT_HEALTH_INTERVAL
+                    )
+                time.sleep(
+                    min(
+                        1.0,
+                        max(0.05, next_agent_check - time.monotonic()),
+                    )
+                )
             exit_code = child.wait()
         metadata_file.unlink(missing_ok=True)
         child = None
@@ -654,6 +671,28 @@ def watchdog_loop(name: str, path: str, pid_file: str) -> None:
             lf.write(f"[silicon-watchdog] {time.ctime()}: '{name}' exited (code {exit_code}). "
                      f"Restarting in {RESTART_DELAY}s...\n")
         time.sleep(RESTART_DELAY)
+
+
+def _ensure_glass_agent_running(path: str, log) -> None:
+    """Restart a desired Glass sidecar after an unexpected process exit."""
+
+    try:
+        if not glassagent.supervision_enabled(path):
+            return
+        if glassagent.status(path):
+            return
+        glassagent.start(path)
+        log.write(
+            f"[silicon-watchdog] {time.ctime()}: restarted Glass agent "
+            "after unexpected exit.\n"
+        )
+        log.flush()
+    except Exception as exc:
+        log.write(
+            f"[silicon-watchdog] {time.ctime()}: Glass agent restart "
+            f"failed: {exc}. Retrying in {GLASS_AGENT_HEALTH_INTERVAL:g}s.\n"
+        )
+        log.flush()
 
 
 # --------------------------------------------------------------- start/stop

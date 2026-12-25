@@ -124,6 +124,35 @@ class GlassAgentProcessTests(unittest.TestCase):
             self.assertEqual(proc.stdin.writes, [b"GO\n"])
             self.assertTrue(proc.stdin.closed)
             self.assertFalse(proc.terminated)
+            self.assertTrue(glassagent.supervision_enabled(str(root)))
+
+    @unittest.skipIf(os.name == "nt", "POSIX file modes are required")
+    def test_start_enables_supervision_for_an_existing_agent(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            self._configured_instance(root)
+            with (
+                mock.patch.object(glassagent, "status", return_value=True),
+                mock.patch.object(glassagent, "_spawn") as spawn,
+            ):
+                glassagent.start(str(root))
+
+            marker = root / ".glass_agent.enabled"
+            self.assertTrue(glassagent.supervision_enabled(str(root)))
+            self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+            spawn.assert_not_called()
+
+    def test_stop_disables_supervision(self):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            self._configured_instance(root)
+            (root / ".glass_agent.enabled").write_text(
+                "enabled\n", encoding="utf-8"
+            )
+            with mock.patch.object(glassagent, "_read_pid", return_value=None):
+                glassagent.stop(str(root))
+
+            self.assertFalse(glassagent.supervision_enabled(str(root)))
 
     def test_failed_publication_removes_partial_state_and_reaps_launcher(self):
         with tempfile.TemporaryDirectory() as raw:

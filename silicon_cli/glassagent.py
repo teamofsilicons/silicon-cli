@@ -24,6 +24,7 @@ from .updater.io import atomic_write_bytes, atomic_write_json
 
 _PID_MAX_BYTES = 32
 _IDENTITY_MAX_BYTES = 16 * 1024
+_SUPERVISION_MARKER = ".glass_agent.enabled"
 _LAUNCH_GATE = (
     "import os, sys\n"
     "ready = sys.stdin.buffer.readline()\n"
@@ -39,6 +40,10 @@ def _pid_file(path: str) -> Path:
 
 def _identity_file(path: str) -> Path:
     return Path(path) / ".glass_agent.pid.meta.json"
+
+
+def _supervision_file(path: str) -> Path:
+    return Path(path) / _SUPERVISION_MARKER
 
 
 def _read_pid(path: str) -> int | None:
@@ -118,6 +123,27 @@ def _remove_control_files(path: str) -> None:
             pass
         except IsADirectoryError:
             pass
+
+
+def supervision_enabled(path: str) -> bool:
+    """Return whether the runtime watchdog should keep the sidecar alive."""
+
+    target = _supervision_file(path)
+    try:
+        metadata = target.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(metadata.st_mode) and not stat.S_ISLNK(metadata.st_mode)
+
+
+def _enable_supervision(path: str) -> None:
+    target = _validated_control_path(path, _SUPERVISION_MARKER)
+    atomic_write_bytes(target, b"enabled\n", mode=0o600)
+
+
+def _disable_supervision(path: str) -> None:
+    target = _validated_control_path(path, _SUPERVISION_MARKER)
+    target.unlink(missing_ok=True)
 
 
 def _read_identity(path: str) -> dict | None:
@@ -259,6 +285,7 @@ def start(path: str) -> None:
         )
         return
     if status(path):
+        _enable_supervision(path)
         return
     # Validate both publication targets before launching anything.  In
     # particular, never "clean up" an attacker-controlled symlink and then
@@ -296,6 +323,7 @@ def start(path: str) -> None:
             proc.stdin.write(b"GO\n")
             proc.stdin.flush()
             proc.stdin.close()
+        _enable_supervision(path)
     except BaseException:
         _remove_control_files(path)
         _terminate_spawned(proc)
@@ -304,6 +332,9 @@ def start(path: str) -> None:
 
 
 def stop(path: str) -> None:
+    # Disable supervision before signalling the process so the runtime
+    # watchdog cannot race an explicit operator stop and bring it back.
+    _disable_supervision(path)
     process_id = _read_pid(path)
     if process_id and status(path):
         try:

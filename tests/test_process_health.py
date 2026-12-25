@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import threading
@@ -12,6 +13,43 @@ from silicon_cli import process, registry
 
 
 class RuntimeChildHealthTests(unittest.TestCase):
+    def test_watchdog_restarts_an_enabled_dead_glass_agent(self):
+        log = io.StringIO()
+        with (
+            mock.patch.object(
+                process.glassagent,
+                "supervision_enabled",
+                return_value=True,
+            ),
+            mock.patch.object(
+                process.glassagent,
+                "status",
+                return_value=False,
+            ),
+            mock.patch.object(process.glassagent, "start") as start,
+        ):
+            process._ensure_glass_agent_running("/srv/ada", log)
+
+        start.assert_called_once_with("/srv/ada")
+        self.assertIn("restarted Glass agent", log.getvalue())
+
+    def test_watchdog_respects_an_explicit_glass_agent_stop(self):
+        log = io.StringIO()
+        with (
+            mock.patch.object(
+                process.glassagent,
+                "supervision_enabled",
+                return_value=False,
+            ),
+            mock.patch.object(process.glassagent, "status") as status,
+            mock.patch.object(process.glassagent, "start") as start,
+        ):
+            process._ensure_glass_agent_running("/srv/ada", log)
+
+        status.assert_not_called()
+        start.assert_not_called()
+        self.assertEqual(log.getvalue(), "")
+
     def _instance(self, root: Path) -> tuple[Path, Path]:
         (root / "main.py").write_text("print('ready')\n", encoding="utf-8")
         pid_file = root / ".silicon.pid"
